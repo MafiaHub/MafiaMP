@@ -522,6 +522,10 @@ namespace SDK {
         // C_WAnimPlaybackManager
         gPatterns.C_WAnimPlaybackManager__PlayState = hook::get_opcode_address("E8 ? ? ? ? 4C 39 7F 50");
 
+        // Animation descriptor set: insert-if-missing and erase, as used by C_CharacterController::AddRemoveSprintDescriptor
+        gPatterns.AnimDescriptorSet__Add    = reinterpret_cast<uint64_t>(hook::get_pattern("4C 8B 41 08 48 8B 01 49 3B C0 74 ? 4C 8B 0A 90 4C 39 08 74 ? 48 83 C0 08 49 3B C0 75 ? 49 3B C0 75 ? E9 ? ? ? ? C3"));
+        gPatterns.AnimDescriptorSet__Remove = reinterpret_cast<uint64_t>(hook::get_pattern("4C 8B 49 08 4C 8B D1 4C 8B 01 4D 3B C1 74 ? 48 8B 02 49 39 00 74 ? 49 83 C0 08 4D 3B C1 75 ? 4D 3B C1 74 ? 49 8B 49 F8"));
+
         // C_WeatherManager2
         gPatterns.C_WeatherManager2__EnableTimeFlow              = reinterpret_cast<uint64_t>(hook::get_pattern("88 91 ? ? ? ? C6 81 ? ? ? ? ? C6 81 ? ? ? ? ? C3"));
         gPatterns.C_WeatherManager2__GetDayTimeHours             = hook::get_opcode_address("E8 ? ? ? ? 48 8B 4B 38 33 C0");

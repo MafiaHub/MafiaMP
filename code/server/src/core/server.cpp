@@ -33,6 +33,8 @@
 #include <string>
 #include <vector>
 
+#include <vector>
+
 namespace MafiaMP {
     namespace {
         // Default human skin/spawn-profile until the game assigns one.
@@ -109,6 +111,50 @@ namespace MafiaMP {
             out.Write(shooterId);
             out.Write(unk0);
             net->SignalExcept(Shared::RPC::kHumanReload, out, packet->guid);
+        }
+
+        // Wire: <human NetworkID><animation state hash>. The attacker is the sender's own human; relayed to everyone else.
+        void OnHumanMelee(MafiaNet::BitStream *bs, MafiaNet::Packet *packet, void *) {
+            uint64_t claimedId = 0, state = 0;
+            if (!bs->Read(claimedId) || !bs->Read(state)) {
+                return;
+            }
+            auto *net   = static_cast<Framework::Networking::NetworkServer *>(Framework::CoreModules::GetNetworkPeer());
+            auto *human = ViewerHuman(MafiaNet::ToPeerGuid(packet->guid));
+            if (!net || !human) {
+                return;
+            }
+            MafiaNet::BitStream out;
+            out.Write(human->GetNetworkID());
+            out.Write(state);
+            net->SignalExcept(Shared::RPC::kHumanMelee, out, packet->guid);
+        }
+
+        // Wire: <human NetworkID><count uint8><descriptor hash>... The owner is the sender's own human; relayed to everyone else.
+        void OnHumanDescriptors(MafiaNet::BitStream *bs, MafiaNet::Packet *packet, void *) {
+            uint64_t claimedId = 0;
+            uint8_t count      = 0;
+            if (!bs->Read(claimedId) || !bs->Read(count) || count > 32) {
+                return;
+            }
+            std::vector<uint64_t> hashes(count);
+            for (auto &hash : hashes) {
+                if (!bs->Read(hash)) {
+                    return;
+                }
+            }
+            auto *net   = static_cast<Framework::Networking::NetworkServer *>(Framework::CoreModules::GetNetworkPeer());
+            auto *human = ViewerHuman(MafiaNet::ToPeerGuid(packet->guid));
+            if (!net || !human) {
+                return;
+            }
+            MafiaNet::BitStream out;
+            out.Write(human->GetNetworkID());
+            out.Write(count);
+            for (const auto hash : hashes) {
+                out.Write(hash);
+            }
+            net->SignalExcept(Shared::RPC::kHumanDescriptors, out, packet->guid);
         }
 
         // Wire: empty. The dying player is resolved from the sender.
@@ -351,6 +397,8 @@ namespace MafiaMP {
         rpc->RegisterSlot(net->ResolveIdentifier(Shared::RPC::kHumanShoot), &OnHumanShoot, nullptr, 0);
         rpc->RegisterSlot(net->ResolveIdentifier(Shared::RPC::kHumanReload), &OnHumanReload, nullptr, 0);
         rpc->RegisterSlot(net->ResolveIdentifier(Shared::RPC::kHumanDeath), &OnHumanDeath, nullptr, 0);
+        rpc->RegisterSlot(net->ResolveIdentifier(Shared::RPC::kHumanMelee), &OnHumanMelee, nullptr, 0);
+        rpc->RegisterSlot(net->ResolveIdentifier(Shared::RPC::kHumanDescriptors), &OnHumanDescriptors, nullptr, 0);
         rpc->RegisterSlot(net->ResolveIdentifier(Shared::RPC::kVehiclePlayerEnter), &OnVehiclePlayerEnter, nullptr, 0);
         rpc->RegisterSlot(net->ResolveIdentifier(Shared::RPC::kVehiclePlayerLeave), &OnVehiclePlayerLeave, nullptr, 0);
         rpc->RegisterSlot(net->ResolveIdentifier(Shared::RPC::kSpawnCar), &OnSpawnCar, nullptr, 0);

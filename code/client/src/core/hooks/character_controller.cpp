@@ -1,3 +1,4 @@
+#include "core/modules/human.h"
 #include <MinHook.h>
 
 #include <logging/logger.h>
@@ -207,7 +208,22 @@ bool C_CharacterLocomotionController__IsFreeFire(void* pThis) {
     return true;
 }
 
+// The melee handler goes on with an attack even when it found no move for it: +0x38 is then null and the effects crash.
+// With a move picked, the local player's attack is relayed so others play the same move on its ped.
+typedef void(__fastcall *MeleeAttackEffects_t)(void *);
+MeleeAttackEffects_t MeleeAttackEffects_Original = nullptr;
+void MeleeAttackEffects(void *handler) {
+    if (!*reinterpret_cast<void **>(reinterpret_cast<uint8_t *>(handler) + 0x38)) {
+        return;
+    }
+    MeleeAttackEffects_Original(handler);
+    MafiaMP::Core::Modules::Human::OnMeleeAttack(handler);
+}
+
 static InitFunction init([]() {
+    const auto MeleeAttackEffectsAddr = hook::pattern("48 89 6C 24 20 56 48 83 EC 40 48 8B F1 C7 44 24 50 00 00 00 00 48 81 C1 F0 00 00 00 48 8D 54 24 50 E8").get_first();
+    MH_CreateHook((LPVOID)MeleeAttackEffectsAddr, (PBYTE)MeleeAttackEffects, reinterpret_cast<void **>(&MeleeAttackEffects_Original));
+
     const auto C_CharacterController__ConstructorAddr = hook::get_opcode_address("E8 ? ? ? ? EB 03 49 8B C7 48 89 87 ? ? ? ? 48 8B C7");
     MH_CreateHook((LPVOID)C_CharacterController__ConstructorAddr, (PBYTE)C_CharacterController__Constructor, reinterpret_cast<void **>(&C_CharacterController__Constructor_Original));
 

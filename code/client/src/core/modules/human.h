@@ -1,6 +1,7 @@
 #pragma once
 
 #include <chrono>
+#include <vector>
 
 #include "shared/entities/human_entity.h"
 
@@ -64,6 +65,9 @@ namespace MafiaMP::Core::Modules {
 
         bool isLocalPlayer = false;
 
+        // Animation descriptors of the owner's ped (they pick its gait and weapon grip), applied to this remote ped every frame.
+        std::vector<uint64_t> descriptors;
+
         // Remote humans: the spawn profile `info` was requested for, or the last one that failed to
         // spawn, so a failure is not retried every frame.
         uint64_t appliedSkin = 0;
@@ -97,6 +101,11 @@ namespace MafiaMP::Core::Modules {
         static void UpdateAll();
         static Human *GetByPed(SDK::C_Human2 *ptr);
 
+        // The melee handler picked an attack move (hooked); the local player's is relayed to the others.
+        static void OnMeleeAttack(void *handler);
+        // Plays an attack's animation state on this ped, as the owner's game picked it.
+        void PlayMelee(uint64_t state);
+
       private:
         void BindLocalPlayer();
         Game::Streaming::EntityTrackingInfo *RequestPed();
@@ -107,6 +116,8 @@ namespace MafiaMP::Core::Modules {
         void ApplyRemoteSeatSwitch();
         void ReadLocal();
         void ReadLocalCarSeat();
+        void SendDescriptors();
+        void EnforceDescriptors();
         void DrawNametag();
     };
 } // namespace MafiaMP::Core::Modules

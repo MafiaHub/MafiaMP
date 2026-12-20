@@ -495,6 +495,10 @@ namespace SDK {
         // C_WAnimPlaybackManager
         uint64_t C_WAnimPlaybackManager__PlayState = 0x0;
 
+        // Animation descriptor set (vector<uint64_t> of descriptor hashes the behavior picks moves by)
+        uint64_t AnimDescriptorSet__Add    = 0x0;
+        uint64_t AnimDescriptorSet__Remove = 0x0;
+
         // C_WeatherManager2
         uint64_t C_WeatherManager2__EnableTimeFlow              = 0x0;
         uint64_t C_WeatherManager2__GetDayTimeHours             = 0x0;

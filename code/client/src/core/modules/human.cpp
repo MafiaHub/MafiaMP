@@ -4,6 +4,8 @@
 
 #include "vehicle.h"
 
+#include <algorithm>
+
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <imgui.h>
@@ -20,6 +22,7 @@
 #include "sdk/entities/c_car.h"
 #include "sdk/entities/c_player_2.h"
 #include "sdk/game/ai/s_human_ai_request_play_anim_named.h"
+#include "sdk/patterns.h"
 #include "sdk/ue/game/anim/e_wanim_behavior_var.h"
 #include "sdk/ue/game/camera/c_game_camera.h"
 #include "sdk/ue/game/human/c_behavior_character.h"
@@ -43,6 +46,62 @@ namespace MafiaMP::Core::Modules {
         Human *ResolveHuman(uint64_t networkId) {
             auto *world = Framework::CoreModules::GetReplication();
             return world ? dynamic_cast<Human *>(world->GetEntityByNetworkID(networkId)) : nullptr;
+        }
+
+        // --- Animation descriptors ---
+        // The behavior picks a ped's moves by a set of descriptor hashes. The game gives its own player a player set (two
+        // player descriptors in place of the civilian one) plus descriptors for the weapon in hand; a remote ped gets the
+        // civilian set, so a pedestrian-looking player only hurries instead of running and holds a two-handed gun in one hand.
+        // The set is a vector<uint64_t> at [[controller+0x20]+0x78]+0x158, as C_CharacterController::AddRemoveSprintDescriptor uses it.
+        std::vector<uint64_t> *Descriptors(void *controller) {
+            auto *first  = controller ? *reinterpret_cast<uint8_t **>(reinterpret_cast<uint8_t *>(controller) + 0x20) : nullptr;
+            auto *second = first ? *reinterpret_cast<uint8_t **>(first + 0x78) : nullptr;
+            return second ? *reinterpret_cast<std::vector<uint64_t> **>(second + 0x158) : nullptr;
+        }
+
+        void AddDescriptor(std::vector<uint64_t> *set, uint64_t hash) {
+            reinterpret_cast<void(__fastcall *)(void *, uint64_t *)>(SDK::gPatterns.AnimDescriptorSet__Add)(set, &hash);
+        }
+
+        void RemoveDescriptor(std::vector<uint64_t> *set, uint64_t hash) {
+            reinterpret_cast<void(__fastcall *)(void *, uint64_t *)>(SDK::gPatterns.AnimDescriptorSet__Remove)(set, &hash);
+        }
+
+        // Gives the ped exactly the owner's descriptors.
+        void ApplyDescriptors(void *controller, const std::vector<uint64_t> &want) {
+            auto *set = Descriptors(controller);
+            if (!set) {
+                return;
+            }
+            const std::vector<uint64_t> have(set->begin(), set->end());
+            for (const auto hash : have) {
+                if (std::find(want.begin(), want.end(), hash) == want.end()) {
+                    RemoveDescriptor(set, hash);
+                }
+            }
+            for (const auto hash : want) {
+                if (std::find(have.begin(), have.end(), hash) == have.end()) {
+                    AddDescriptor(set, hash);
+                }
+            }
+        }
+
+        // Until the owner's set arrives: the player gait, so the ped runs whatever it looks like.
+        constexpr uint64_t kGaitPlayer[] = {0xdeaff27e3d94e529ull, 0x1790558d6f6cb284ull};
+        constexpr uint64_t kGaitCivilian = 0x4eb11e5e72070466ull;
+        void SetPlayerGait(void *controller) {
+            auto *set = Descriptors(controller);
+            if (!set) {
+                return;
+            }
+            for (const auto hash : kGaitPlayer) {
+                if (std::find(set->begin(), set->end(), hash) == set->end()) {
+                    AddDescriptor(set, hash);
+                }
+            }
+            if (std::find(set->begin(), set->end(), kGaitCivilian) != set->end()) {
+                RemoveDescriptor(set, kGaitCivilian);
+            }
         }
 
         // Fires when the streamed game ped is ready; binds it to its ClientHuman.
@@ -118,6 +177,35 @@ namespace MafiaMP::Core::Modules {
         }
 
         // --- Raw RPC4 event handlers ---
+
+        // Wire: <human NetworkID><count uint8><descriptor hash>...
+        void OnHumanDescriptors(MafiaNet::BitStream *bs, MafiaNet::Packet *, void *) {
+            uint64_t id   = 0;
+            uint8_t count = 0;
+            if (!bs->Read(id) || !bs->Read(count) || count > 32) {
+                return;
+            }
+            std::vector<uint64_t> hashes(count);
+            for (auto &hash : hashes) {
+                if (!bs->Read(hash)) {
+                    return;
+                }
+            }
+            if (auto *self = ResolveHuman(id); self && !self->isLocalPlayer) {
+                self->descriptors = std::move(hashes);
+            }
+        }
+
+        // Wire: <human NetworkID><animation state hash>
+        void OnHumanMelee(MafiaNet::BitStream *bs, MafiaNet::Packet *, void *) {
+            uint64_t id = 0, state = 0;
+            if (!bs->Read(id) || !bs->Read(state)) {
+                return;
+            }
+            if (auto *self = ResolveHuman(id); self && self->human && !self->isLocalPlayer) {
+                self->PlayMelee(state);
+            }
+        }
 
         // Wire: <human NetworkID><aimPos><aimDir><unk0><unk1>
         void OnHumanShoot(MafiaNet::BitStream *bs, MafiaNet::Packet *, void *) {
@@ -481,6 +569,7 @@ namespace MafiaMP::Core::Modules {
             else if (charController) {
                 ApplyRemoteSeatSwitch();
             }
+            EnforceDescriptors();
             DrawNametag();
         }
     }
@@ -489,6 +578,7 @@ namespace MafiaMP::Core::Modules {
         if (!human || !charController) {
             return;
         }
+        SendDescriptors();
 
         const SDK::ue::sys::math::C_Vector pedPos = human->GetPos();
         const SDK::ue::sys::math::C_Quat pedRot   = human->GetRot();
@@ -681,7 +771,14 @@ namespace MafiaMP::Core::Modules {
 
         ApplyRemoteTransform();
 
-        charController->SetDesiredHandlerType(desiredStateHandlerType);
+        // The melee handler needs an opponent and input a replicated ped does not have: it freezes or crashes the game. The
+        // ped stands and plays the owner's attacks instead (kHumanMelee).
+        charController->SetDesiredHandlerType(desiredStateHandlerType == SDK::ue::game::humanai::C_CharacterStateHandler::E_SHT_MELEE ? SDK::ue::game::humanai::C_CharacterStateHandler::E_SHT_STAND : desiredStateHandlerType);
+        charController->SetSkipStartTransition(true);
+        charController->SetYouthful(true);
+        if (descriptors.empty()) {
+            SetPlayerGait(charController);
+        }
         charController->SetStalkMoveOverride(data._isStalking);
         const auto hmm = data._moveMode != (uint8_t)-1 ? static_cast<SDK::E_HumanMoveMode>(data._moveMode) : SDK::E_HumanMoveMode::E_HMM_NONE;
         charController->SetMoveStateOverride(hmm, data._isSprinting, data._sprintSpeed);
@@ -705,6 +802,71 @@ namespace MafiaMP::Core::Modules {
             human->GetHumanScript()->ScrAim(syncObject2, data.weaponData.isAiming);
             wepController->SetAiming(data.weaponData.isAiming);
             wepController->SetFirePressedFlag(data.weaponData.isFiring);
+        }
+    }
+
+    // The local ped's descriptors, on change and every 3 s so a player who joins later gets them too.
+    void Human::SendDescriptors() {
+        static std::vector<uint64_t> sent;
+        static auto sentAt = std::chrono::steady_clock::time_point {};
+        auto *set          = Descriptors(charController);
+        auto *net          = Framework::CoreModules::GetNetworkPeer();
+        if (!set || !net) {
+            return;
+        }
+        std::vector<uint64_t> now(set->begin(), set->end());
+        if (now.size() > 32) {
+            now.resize(32);
+        }
+        const auto at = std::chrono::steady_clock::now();
+        if (now == sent && at - sentAt < std::chrono::seconds(3)) {
+            return;
+        }
+        sent   = now;
+        sentAt = at;
+        // Wire: <human NetworkID><count uint8><descriptor hash>...
+        MafiaNet::BitStream bs;
+        bs.Write(GetNetworkID());
+        bs.Write(static_cast<uint8_t>(now.size()));
+        for (const auto hash : now) {
+            bs.Write(hash);
+        }
+        net->GetRPC()->Signal(net->ResolveIdentifier(Shared::RPC::kHumanDescriptors), &bs, MafiaNet::Priority::Medium, MafiaNet::Reliability::ReliableOrdered, 0, MafiaNet::UNASSIGNED_RAKNET_GUID, true, false);
+    }
+
+    // The game changes a ped's descriptors on its own (weapon in hand, movement), so they go back to the owner's every frame.
+    void Human::EnforceDescriptors() {
+        if (!descriptors.empty() && charController) {
+            ApplyDescriptors(charController, descriptors);
+        }
+    }
+
+    void Human::OnMeleeAttack(void *handler) {
+        auto *lp = gApplication ? gApplication->GetLocalPlayer() : nullptr;
+        auto *local = lp ? dynamic_cast<Human *>(lp) : nullptr;
+        if (!local || !local->charController || local->charController->GetCurrentStateHandler() != handler) {
+            return;
+        }
+        // The picked move is at +0x38; its animation state hash at +8 (e.g. hero_nw_alert_melee_attack_light_1_v1).
+        const auto *move    = *reinterpret_cast<const uint8_t *const *>(reinterpret_cast<const uint8_t *>(handler) + 0x38);
+        const uint64_t state = move ? *reinterpret_cast<const uint64_t *>(move + 8) : 0;
+        auto *net           = Framework::CoreModules::GetNetworkPeer();
+        if (state == 0 || !net) {
+            return;
+        }
+        // Wire: <human NetworkID><animation state hash>
+        MafiaNet::BitStream bs;
+        bs.Write(local->GetNetworkID());
+        bs.Write(state);
+        net->GetRPC()->Signal(net->ResolveIdentifier(Shared::RPC::kHumanMelee), &bs, MafiaNet::Priority::High, MafiaNet::Reliability::ReliableOrdered, 0, MafiaNet::UNASSIGNED_RAKNET_GUID, true, false);
+    }
+
+    void Human::PlayMelee(uint64_t state) {
+        auto *handler  = charController ? charController->GetCurrentStateHandler() : nullptr;
+        auto *behavior = handler ? handler->GetBehaviorCharacter() : nullptr;
+        auto *playback = behavior ? behavior->GetWAnimPlaybackManager() : nullptr;
+        if (playback) {
+            handler->SetCurrentAnimationHandle(playback->PlayState(SDK::ue::sys::utils::C_HashName(state), 0, -1.0f, -1));
         }
     }
 
@@ -763,6 +925,8 @@ namespace MafiaMP::Core::Modules {
         rpc->RegisterSlot(net->ResolveIdentifier(Shared::RPC::kHumanAddWeapon), &OnHumanAddWeapon, nullptr, 0);
         rpc->RegisterSlot(net->ResolveIdentifier(Shared::RPC::kHumanPlayAnimation), &OnHumanPlayAnimation, nullptr, 0);
         rpc->RegisterSlot(net->ResolveIdentifier(Shared::RPC::kHumanStopAnimations), &OnHumanStopAnimations, nullptr, 0);
+        rpc->RegisterSlot(net->ResolveIdentifier(Shared::RPC::kHumanMelee), &OnHumanMelee, nullptr, 0);
+        rpc->RegisterSlot(net->ResolveIdentifier(Shared::RPC::kHumanDescriptors), &OnHumanDescriptors, nullptr, 0);
     }
 
     void Human::UpdateAll() {
