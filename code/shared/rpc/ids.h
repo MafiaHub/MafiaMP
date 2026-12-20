@@ -17,6 +17,8 @@ namespace MafiaMP::Shared::RPC {
     inline constexpr auto kHumanAddWeapon      = FW_RPC_IDENTIFIER("MafiaMP::HumanAddWeapon");
     inline constexpr auto kHumanPlayAnimation  = FW_RPC_IDENTIFIER("MafiaMP::HumanPlayAnimation");
     inline constexpr auto kHumanStopAnimations = FW_RPC_IDENTIFIER("MafiaMP::HumanStopAnimations");
+    inline constexpr auto kHumanMelee          = FW_RPC_IDENTIFIER("MafiaMP::HumanMelee");
+    inline constexpr auto kHumanDescriptors    = FW_RPC_IDENTIFIER("MafiaMP::HumanDescriptors");
 
     // Vehicle events (player resolved from the sender; carries the vehicle NetworkID)
     inline constexpr auto kVehiclePlayerEnter = FW_RPC_IDENTIFIER("MafiaMP::VehiclePlayerEnter");

@@ -16,6 +16,8 @@ namespace MafiaMP::Game::Overrides {
         SDK::ue::game::humanai::C_CharacterStateHandler::E_State_Handler_Type _desiredHandlerType = SDK::ue::game::humanai::C_CharacterStateHandler::E_SHT_NONE;
         SDK::E_HumanMoveMode _humanMoveMode                                                         = SDK::E_HumanMoveMode::E_HMM_NONE;
         bool _stalkMoveOverride                                                                   = false;
+        bool _skipStartTransition                                                                 = false;
+        bool _youthful                                                                            = false;
         bool _isSprintingOverride                                                                 = false;
         float _sprintMoveSpeed                                                            = 0.0f;
         float _animMoveSpeed                                                              = 0.0f;
@@ -50,6 +52,16 @@ namespace MafiaMP::Game::Overrides {
         void SetStalkMoveOverride(bool shouldStalk) {
             _stalkMoveOverride = shouldStalk;
         }
+        // A replicated ped has no input to pace the idle-to-move transition with: go straight to the move cycle.
+        void SetSkipStartTransition(bool skip) {
+            _skipStartTransition = skip;
+        }
+
+        // Keep the look's pedestrian age and weight at zero while moving, as the game does for its own player.
+        void SetYouthful(bool youthful) {
+            _youthful = youthful;
+        }
+
         void SetMoveStateOverride(SDK::E_HumanMoveMode hmm, bool isSprinting, float sprintMoveSpeed) {
             _humanMoveMode            = hmm;
             _isSprintingOverride     = isSprinting;

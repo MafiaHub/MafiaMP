@@ -165,6 +165,25 @@ namespace MafiaMP::Game::Overrides {
                 }
             }
 
+            // The idle-to-move transition is paced by the game's own input, which a replicated ped has none of: it would shuffle
+            // through it while its body is already carried along. Go straight to the cycle the owner's speed asks for.
+            if (_skipStartTransition && pMoveHandler->Idle2MoveTransitionActive(pMoveHandler->GetCurrentAnimationHandlePtr())) {
+                static SDK::ue::sys::utils::C_HashName s_Move   = SDK::ue::sys::utils::C_HashName::ComputeHash("Move");
+                static SDK::ue::sys::utils::C_HashName s_Sprint = SDK::ue::sys::utils::C_HashName::ComputeHash("Sprint");
+                if (auto *playback = pMoveHandler->GetBehaviorCharacter()->GetWAnimPlaybackManager()) {
+                    pMoveHandler->SetCurrentAnimationHandle(playback->PlayState(pMoveHandler->IsSprinting() ? s_Sprint : s_Move, 0, -1.0f, -1));
+                }
+            }
+
+            // A street pedestrian's look carries an age and weight that blend its move cycle down to a hurried walk. The game's
+            // own player keeps them at zero whatever it looks like, so a remote player's ped does the same, or it never runs.
+            if (_youthful) {
+                if (auto *behavior = pMoveHandler->GetBehaviorCharacter()) {
+                    behavior->SetWAnimVariable(SDK::ue::game::anim::E_WABV_PED_AGE, 0.0f);
+                    behavior->SetWAnimVariable(SDK::ue::game::anim::E_WABV_PED_WEIGHT, 0.0f);
+                }
+            }
+
             float depthInWater = m_pCharacter->GetDepthInWater();
             if (depthInWater > 0.0f) {
                 pMoveHandler->GetBehaviorCharacter()->SetWAnimVariable(SDK::ue::game::anim::E_WABV_WATER_DEPTH, depthInWater * 100.0f);
