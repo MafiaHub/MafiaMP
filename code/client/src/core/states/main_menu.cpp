@@ -11,6 +11,7 @@
 #include "../../game/helpers/controls.h"
 
 #include "../application.h"
+#include "../game_content.h"
 
 namespace MafiaMP::Core::States {
     MainMenuState::MainMenuState() {}
@@ -90,6 +91,26 @@ namespace MafiaMP::Core::States {
             // Request transition to next state (session connection)
             _shouldProceedConnection = true;
         });
+
+        // A server to join without asking: this launch is a restart that mounted its content, or the
+        // launcher was started with --connect.
+        if (const auto pending = GameContent::Get().TakePendingConnect()) {
+            Framework::Integrations::Client::CurrentState state = gApplication->GetCurrentState();
+            state.host                                          = pending->host;
+            state.port                                          = pending->port;
+            state.nickname                                      = "Player";
+            if (gApplication->GetPresence()->IsInitialized()) {
+                discord::User currUser {};
+                gApplication->GetPresence()->GetUserManager().GetCurrentUser(&currUser);
+                const char *username = currUser.GetUsername();
+                if (username && strlen(username) > 0) {
+                    state.nickname = username;
+                }
+            }
+            gApplication->SetCurrentState(state);
+            Framework::Logging::GetLogger("StateMachine")->info("Joining {}:{} as asked at launch", state.host, state.port);
+            _shouldProceedConnection = true;
+        }
         return true;
     }
 
@@ -115,6 +136,10 @@ namespace MafiaMP::Core::States {
     }
 
     bool MainMenuState::OnUpdate(Framework::Utils::States::Machine *machine) {
+        gApplication->GetImGUI()->PushWidget([&]() {
+            gApplication->DrawNotice();
+        });
+
         auto const view = gApplication->GetWebManager()->GetView(gApplication->GetMainMenuViewId());
         if (!view) {
             return false;

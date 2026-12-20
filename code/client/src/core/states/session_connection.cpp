@@ -41,7 +41,7 @@ namespace MafiaMP::Core::States {
 
     bool SessionConnectionState::OnUpdate(Framework::Utils::States::Machine *) {
         gApplication->GetImGUI()->PushWidget([&]() {
-            Framework::External::ImGUI::Widgets::DrawCornerText(Framework::External::ImGUI::Widgets::CORNER_RIGHT_TOP, "CONNECTING...");
+            gApplication->DrawConnectCard();
         });
         return false;
     }

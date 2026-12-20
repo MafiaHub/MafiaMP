@@ -30,12 +30,17 @@
 #include "modules/vehicle.h"
 
 #include "application_module.h"
+#include "game_content.h"
+#include "shared/content/game_content_policy.h"
 
 #include <networking/network_peer.h>
 #include <mafianet/bit_stream.h>
 #include <mafianet/string.h>
 
 #include <optional>
+
+#include <d3d11.h>
+#include <WICTextureLoader.h>
 
 namespace MafiaMP::Core {
     std::unique_ptr<Application> gApplication;
@@ -145,6 +150,8 @@ namespace MafiaMP::Core {
             _stateMachine->Update();
         }
 
+        PollGameContent();
+
         if (_entityFactory) {
             _entityFactory->Update();
         }
@@ -251,7 +258,227 @@ namespace MafiaMP::Core {
         Framework::Logging::GetLogger(FRAMEWORK_INNER_NETWORKING)->info("Connection established!");
     }
 
+    void Application::OnConnectionPhaseChanged(Framework::Integrations::Client::ConnectionPhase phase) {
+        _connectionPhase = phase;
+        if (phase == Framework::Integrations::Client::ConnectionPhase::Connecting) {
+            _assetStatus = {};
+            _notice.clear();
+        }
+    }
+
+    void Application::OnAssetsDownloadProgress(const Framework::Integrations::Client::AssetDownloadStatus &status) {
+        _assetStatus = status;
+    }
+
+    // Every pak is on disk. Game files among them are unpacked and mounted before any resource
+    // starts; a server without any still passes here, so content left mounted by another server
+    // is taken off.
+    Framework::Integrations::Client::InitialAssetProcessingDecision Application::OnInitialAssetDownloadReady(uint64_t generation, const Framework::Integrations::Client::AssetDownloadStatus &status) {
+        _assetStatus = status;
+        std::vector<GameContent::Pak> paks;
+        for (const auto &pak : GetResourceAssetPaks()) {
+            if (Shared::Content::GameContentPolicy::IsGameLane(pak.info.lane)) {
+                paks.push_back({pak.resource, pak.info.lane, pak.info.sha256, pak.path});
+            }
+        }
+        if (paks.empty() && GameContent::Get().GetMountedCount() == 0) {
+            return Framework::Integrations::Client::InitialAssetProcessingDecision::Continue;
+        }
+        const auto state   = GetCurrentState();
+        _contentGeneration = generation;
+        _contentPending    = true;
+        GameContent::Get().Begin(std::move(paks), state.host, state.port);
+        return Framework::Integrations::Client::InitialAssetProcessingDecision::Defer;
+    }
+
+    void Application::PollGameContent() {
+        if (!_contentPending) {
+            return;
+        }
+        switch (GameContent::Get().Poll()) {
+        case GameContent::State::Ready:
+            _contentPending = false;
+            CompleteDeferredInitialAssetProcessing(_contentGeneration, true);
+            break;
+        case GameContent::State::Failed:
+            _contentPending = false;
+            _connectError   = GameContent::Get().GetError();
+            CompleteDeferredInitialAssetProcessing(_contentGeneration, false);
+            break;
+        case GameContent::State::RestartRequired:
+            _contentPending = false;
+            GameContent::Get().Restart();
+        default: break;
+        }
+    }
+
+    // A resource changed its paks while the session runs (hot reload). The game has read the old
+    // files already; they are picked up on the next connect, which restarts if it has to.
+    void Application::OnResourceAssetPaksChanged() {
+        if (_connectionPhase == Framework::Integrations::Client::ConnectionPhase::InGame) {
+            Framework::Logging::GetLogger("GameContent")->info("server content changed during the session; it applies on the next connect");
+        }
+    }
+
+    namespace {
+        // One picture of the connect screen, read once from <client>/files/connect/. A missing or unreadable
+        // file simply leaves the screen without it.
+        struct ConnectPicture {
+            ID3D11ShaderResourceView *view = nullptr;
+            float width                    = 0.0f;
+            float height                   = 0.0f;
+            bool tried                     = false;
+
+            bool Ready(const wchar_t *name) {
+                if (!tried) {
+                    tried             = true;
+                    auto *renderer    = gApplicationModuleContext.renderDevice;
+                    const auto path   = std::filesystem::path(gProjectPath) / L"files" / L"connect" / name;
+                    std::error_code ec;
+                    if (renderer && renderer->GetDevice() && std::filesystem::exists(path, ec)) {
+                        ID3D11Resource *resource = nullptr;
+                        if (SUCCEEDED(DirectX::CreateWICTextureFromFile(renderer->GetDevice(), path.c_str(), &resource, &view)) && resource) {
+                            ID3D11Texture2D *texture = nullptr;
+                            if (SUCCEEDED(resource->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void **>(&texture))) && texture) {
+                                D3D11_TEXTURE2D_DESC desc {};
+                                texture->GetDesc(&desc);
+                                width  = static_cast<float>(desc.Width);
+                                height = static_cast<float>(desc.Height);
+                                texture->Release();
+                            }
+                            resource->Release();
+                        }
+                        if (!view || width <= 0.0f || height <= 0.0f) {
+                            Framework::Logging::GetLogger("Client")->warn("Connect screen picture {} could not be read", path.string());
+                            view = nullptr;
+                        }
+                    }
+                }
+                return view != nullptr;
+            }
+        };
+        ConnectPicture gConnectLogo;
+        ConnectPicture gConnectBackground;
+    } // namespace
+
+    void Application::DrawConnectCard() {
+        const char *title  = "Connecting";
+        std::string detail = fmt::format("{}:{}", GetCurrentState().host, GetCurrentState().port);
+        float progress     = -1.0f;
+        const auto content = GameContent::Get().GetState();
+        if (_contentPending && content == GameContent::State::Working) {
+            title    = "Preparing server content";
+            detail   = "Unpacking the server's map";
+            progress = GameContent::Get().GetProgress();
+        }
+        else if (_contentPending || content == GameContent::State::RestartRequired) {
+            title  = "Restarting the game";
+            detail = "This server's map is applied at start; you will be connected again";
+        }
+        else if (_connectionPhase == Framework::Integrations::Client::ConnectionPhase::Authenticating) {
+            title = "Signing in";
+        }
+        else if (_connectionPhase == Framework::Integrations::Client::ConnectionPhase::Downloading) {
+            title = "Downloading server content";
+            if (_assetStatus.bytesTotal > 0) {
+                progress = _assetStatus.progress;
+                detail   = fmt::format("{} / {} MB", _assetStatus.bytesDownloaded >> 20, _assetStatus.bytesTotal >> 20);
+                if (_assetStatus.filesTotal > 1) {
+                    detail += fmt::format("   file {} of {}", std::min(_assetStatus.filesDownloaded + 1, _assetStatus.filesTotal), _assetStatus.filesTotal);
+                }
+            }
+        }
+        else if (_connectionPhase == Framework::Integrations::Client::ConnectionPhase::Starting) {
+            title = "Starting";
+        }
+
+        const ImVec2 screen = ImGui::GetIO().DisplaySize;
+        auto *draw          = ImGui::GetForegroundDrawList();
+        draw->AddRectFilled({0, 0}, screen, IM_COL32(9, 8, 7, 255));
+        if (gConnectBackground.Ready(L"background.jpg")) {
+            // Cover the screen, cropping whichever side overflows, then darken so the text stays readable.
+            const float scale = std::max(screen.x / gConnectBackground.width, screen.y / gConnectBackground.height);
+            const float u     = screen.x / (gConnectBackground.width * scale) * 0.5f;
+            const float v     = screen.y / (gConnectBackground.height * scale) * 0.5f;
+            draw->AddImage(static_cast<ImTextureID>(reinterpret_cast<intptr_t>(gConnectBackground.view)), {0, 0}, screen, {0.5f - u, 0.5f - v}, {0.5f + u, 0.5f + v});
+            draw->AddRectFilled({0, 0}, screen, IM_COL32(9, 8, 7, 150));
+            draw->AddRectFilledMultiColor({0, screen.y * 0.45f}, screen, IM_COL32(9, 8, 7, 0), IM_COL32(9, 8, 7, 0), IM_COL32(9, 8, 7, 235), IM_COL32(9, 8, 7, 235));
+        }
+        if (gConnectLogo.Ready(L"logo.png")) {
+            const float h = screen.y * 0.40f;
+            const float w = h * gConnectLogo.width / gConnectLogo.height;
+            draw->AddImage(static_cast<ImTextureID>(reinterpret_cast<intptr_t>(gConnectLogo.view)), {screen.x * 0.5f - w * 0.5f, screen.y * 0.13f}, {screen.x * 0.5f + w * 0.5f, screen.y * 0.13f + h});
+        }
+
+        ImFont *font         = ImGui::GetFont();
+        const float titleSize      = std::max(22.0f, screen.y * 0.036f);
+        const float detailSize    = std::max(14.0f, screen.y * 0.02f);
+        const float centerX  = screen.x * 0.5f;
+        const float top      = screen.y * 0.62f;
+        const ImVec2 titleSz = font->CalcTextSizeA(titleSize, FLT_MAX, 0.0f, title);
+        draw->AddText(font, titleSize, {centerX - titleSz.x * 0.5f, top}, IM_COL32(232, 221, 200, 255), title);
+        const ImVec2 detailSz = font->CalcTextSizeA(detailSize, FLT_MAX, 0.0f, detail.c_str());
+        draw->AddText(font, detailSize, {centerX - detailSz.x * 0.5f, top + titleSize * 1.5f}, IM_COL32(170, 160, 142, 255), detail.c_str());
+
+        const float barW = std::min(screen.x * 0.42f, 720.0f);
+        const float barH = std::max(4.0f, screen.y * 0.006f);
+        const ImVec2 a {centerX - barW * 0.5f, top + titleSize * 1.5f + detailSize * 2.2f};
+        const ImVec2 b {a.x + barW, a.y + barH};
+        draw->AddRectFilled(a, b, IM_COL32(60, 54, 46, 255), barH * 0.5f);
+        if (progress >= 0.0f) {
+            draw->AddRectFilled(a, {a.x + barW * std::clamp(progress, 0.0f, 1.0f), b.y}, IM_COL32(196, 160, 84, 255), barH * 0.5f);
+        }
+        else {
+            // No figure to show: a short bar that travels, so the screen is visibly alive.
+            const float t = static_cast<float>(std::fmod(ImGui::GetTime() * 0.6, 1.0));
+            const float w = barW * 0.22f;
+            const float x = a.x + (barW - w) * (0.5f - 0.5f * std::cos(t * 6.2831853f));
+            draw->AddRectFilled({x, a.y}, {x + w, b.y}, IM_COL32(196, 160, 84, 255), barH * 0.5f);
+        }
+    }
+
+    void Application::DrawNotice() {
+        if (_notice.empty()) {
+            return;
+        }
+        const double now = ImGui::GetTime();
+        if (_noticeSince < 0.0) {
+            _noticeSince = now;
+        }
+        const float age = static_cast<float>(now - _noticeSince);
+        if (age > 120.0f) {
+            _notice.clear();
+            return;
+        }
+        const float alpha    = std::clamp(std::min(age / 0.3f, (120.0f - age) / 1.5f), 0.0f, 1.0f);
+        const auto a8        = [alpha](int value) { return static_cast<int>(static_cast<float>(value) * alpha); };
+        const ImVec2 screen  = ImGui::GetIO().DisplaySize;
+        auto *draw           = ImGui::GetForegroundDrawList();
+        ImFont *font         = ImGui::GetFont();
+        const float titleSize = std::max(20.0f, screen.y * 0.028f);
+        const float textSize  = std::max(15.0f, screen.y * 0.02f);
+        const float pad       = textSize * 1.4f;
+        const float width     = std::min(screen.x * 0.5f, 820.0f);
+        const char *title     = "Disconnected from the server";
+        const ImVec2 textSz   = font->CalcTextSizeA(textSize, FLT_MAX, width - pad * 2.0f, _notice.c_str());
+        const float height    = pad * 2.0f + titleSize * 1.5f + textSz.y;
+        const ImVec2 min {screen.x * 0.5f - width * 0.5f, screen.y * 0.84f - height};
+        const ImVec2 max {min.x + width, min.y + height};
+        draw->AddRectFilled(min, max, IM_COL32(14, 12, 10, a8(238)), 6.0f);
+        draw->AddRectFilled(min, {max.x, min.y + 3.0f}, IM_COL32(196, 160, 84, a8(255)));
+        draw->AddText(font, titleSize, {min.x + pad, min.y + pad}, IM_COL32(232, 221, 200, a8(255)), title);
+        draw->AddText(font, textSize, {min.x + pad, min.y + pad + titleSize * 1.5f}, IM_COL32(190, 180, 160, a8(255)), _notice.c_str(), nullptr, width - pad * 2.0f);
+    }
+
     void Application::OnConnectionClosed() {
+        // Keep the reason for the main menu: what unpacking the content reported, else what the server said.
+        _notice      = !_connectError.empty() ? _connectError : GetLastDisconnectionReason();
+        _noticeSince = -1.0;
+        _connectError.clear();
+        if (_contentPending) {
+            GameContent::Get().Cancel(); // nobody waits for this unpack any more
+        }
+        _contentPending = false;
         _stateMachine->RequestNextState(States::StateIds::SessionDisconnection);
         Framework::Logging::GetLogger(FRAMEWORK_INNER_NETWORKING)->info("Connection lost!");
     }
