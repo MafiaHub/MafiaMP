@@ -46,6 +46,15 @@ namespace MafiaMP::Core {
 
         int _mainMenuViewId = -1;
 
+        // Connect progress for the connect screen, and the server content step that follows the download.
+        Framework::Integrations::Client::ConnectionPhase _connectionPhase = Framework::Integrations::Client::ConnectionPhase::Disconnected;
+        Framework::Integrations::Client::AssetDownloadStatus _assetStatus {};
+        uint64_t _contentGeneration = 0;
+        bool _contentPending        = false;
+        std::string _connectError;
+        std::string _notice;        // why the last session ended, shown on the main menu
+        double _noticeSince = -1.0; // ImGui time the notice first appeared
+
       private:
         Game::Helpers::Districts _lastDistrictID = Game::Helpers::Districts::UNSPECIFIED;
 
@@ -61,6 +70,16 @@ namespace MafiaMP::Core {
 
         void OnConnectionFinalized(float serverTickRate) override;
         void OnConnectionClosed() override;
+        void OnConnectionPhaseChanged(Framework::Integrations::Client::ConnectionPhase phase) override;
+        void OnAssetsDownloadProgress(const Framework::Integrations::Client::AssetDownloadStatus &status) override;
+        Framework::Integrations::Client::InitialAssetProcessingDecision OnInitialAssetDownloadReady(uint64_t generation, const Framework::Integrations::Client::AssetDownloadStatus &status) override;
+        void OnResourceAssetPaksChanged() override;
+
+        // Full-screen card shown while joining: phase, download and unpack progress.
+        void DrawConnectCard();
+        // Tells the player on the main menu why the last session ended (kick reason, failed content).
+        void DrawNotice();
+        void PollGameContent();
         void OnChatMessageReceived(const Framework::Networking::RPC::ChatMessage &msg) override;
 
         void InitNetworkingMessages();

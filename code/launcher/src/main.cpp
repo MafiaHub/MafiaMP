@@ -2,7 +2,26 @@
 
 #include <launcher/project.h>
 
+// A client that restarts itself to apply a server's content passes its own process id: the game
+// must be gone before it is started again.
+static void WaitForPreviousInstance() {
+    const wchar_t *arg = wcsstr(GetCommandLineW(), L"--wait-pid=");
+    if (!arg) {
+        return;
+    }
+    const DWORD pid = static_cast<DWORD>(_wtoi(arg + 11));
+    if (pid == 0) {
+        return;
+    }
+    if (const HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, pid)) {
+        WaitForSingleObject(process, 30000);
+        CloseHandle(process);
+    }
+    Sleep(1500);
+}
+
 int main(void) {
+    WaitForPreviousInstance();
     Framework::Launcher::ProjectConfiguration config;
     config.destinationDllName = L"MafiaMPClient.dll";
     config.executableName     = L"mafiadefinitiveedition.exe";

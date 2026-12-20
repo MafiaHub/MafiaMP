@@ -1,5 +1,6 @@
 #include "core/server.h"
 
+#include "shared/content/game_content_policy.h"
 #include "shared/version.h"
 
 #include <logging/logger.h>
@@ -24,6 +25,9 @@ int main(int argc, char **argv) {
     opts.bindSecretKey = "qskdnkjsqndq12312312qsdqsds";
 
     opts.services.masterlistUrl = "https://masterlist.mafia.mp";
+
+    // Resources may ship game files in a `gamefiles/` folder; clients download and mount them on connect.
+    opts.assetPakPolicy = std::make_shared<MafiaMP::Shared::Content::GameContentPolicy>();
 
     opts.argc = argc;
     opts.argv = argv;

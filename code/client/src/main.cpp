@@ -22,5 +22,7 @@ extern "C" void __declspec(dllexport) InitClient(const wchar_t *projectPath) {
 
     // Entry point is handled by an InitFunction, so we just have to enable hooks and trigger the shits down here
     InitFunction::RunAll();
-    MH_EnableHook(MH_ALL_HOOKS);
+    if (const auto status = MH_EnableHook(MH_ALL_HOOKS); status != MH_OK) {
+        Framework::Logging::GetLogger("Client")->error("Hooks could not be enabled: {}", MH_StatusToString(status));
+    }
 }
